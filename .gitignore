@@ -1,35 +1,78 @@
-# Node modules
-/node_modules
+# Dependencies
+/node_modules/
+**/node_modules/
 
-# Compilation output
-/dist
+# Build and deployment output
+/dist/
+**/dist/
+**/dist-ssr/
+/bundle/
+.vercel/
 
-# pnpm deploy output
-/bundle
+# Hardhat artifacts and caches
+/artifacts/
+**/artifacts/
+/cache/
+**/cache/
+/.hh-sol-cache/
+/types/
+**/typechain-types/
+/coverage/
+**/coverage/
+*.lcov
+/.gas-snapshot
+/snapshots/
 
-# Hardhat Build Artifacts
-/artifacts
-
-# Hardhat compilation (v2) support directory
-/cache
-
-# Typechain output
-/types
-
-# Environment files
+# Environment files (keep safe examples tracked)
 .env
 .env.*
 !.env.example
+!**/.env.example
 
-# Hardhat coverage reports
-/coverage
+# Private keys and local credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.secret
+secrets/
+**/secrets/
+keystore/
+**/keystore/
 
-# Gas snapshot files
-/.gas-snapshot
-
-# Snapshot cheatcodes output
-/snapshots
-
+# Local AI agent configuration
+AGENTS.md
+**/AGENTS.md
+CLAUDE.md
+**/CLAUDE.md
 .agents/
+**/.agents/
 .claude/
+**/.claude/
+.npmignore
+**/.npmignore
 
+# Logs and temporary files
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+lerna-debug.log*
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# Editor and operating-system files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
