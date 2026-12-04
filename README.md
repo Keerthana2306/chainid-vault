@@ -80,7 +80,7 @@ The contract stores the resulting Unix timestamp, not the originating timezone o
 
 ## Document verification
 
-When issuing an asset, the browser can hash a selected file with SHA-256 and append the lowercase digest to the on-chain description as `| sha256:<digest>`. The file itself is not uploaded or stored by the application.
+When issuing an asset, the browser can hash a selected file with SHA-256 and append the lowercase digest to the on-chain description as `| sha256:<digest>`. The on-chain record stores the document hash in the asset description, not the original document. The file itself is not uploaded or stored by the application.
 
 The public Verify page compares a selected file's digest with that fingerprint. A match establishes byte-level integrity relative to the stored digest only. The issuer shown is the actor address from the mint event; it does not prove that the address belongs to a real-world authority. The app does not validate document claims, signatures, legal status, or issuer credentials. See [Document Verification](./docs/DOCUMENT_VERIFICATION.md).
 
@@ -209,9 +209,14 @@ Deployment, verification, and seed scripts are available as `npm run deploy:sepo
 
 More detail is in [Security](./docs/SECURITY.md) and [Smart Contract](./docs/SMART_CONTRACT.md).
 
-## Potential future work
+## Future enhancements
 
-The following are not implemented: external DID resolution, a dedicated on-chain `bytes32` document-hash field, encrypted off-chain document storage with access controls, richer event indexing, and an independent contract security audit.
+The following are not implemented:
+
+- Encrypted off-chain document storage and access-controlled document retrieval.
+- IPFS integration for storing and retrieving encrypted document content.
+- A governed contract upgrade or migration strategy. The deployed contract is not upgradeable.
+- External DID resolution, a dedicated on-chain `bytes32` document-hash field, richer event indexing, and an independent contract security audit.
 
 ## Author and license
 
