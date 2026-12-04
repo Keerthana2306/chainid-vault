@@ -1,13 +1,9 @@
 import deploymentConfig from '../contract/deployment.json'
+import type { DeploymentMetadata } from '../contract/deploymentTypes'
 import type { Contract } from 'ethers'
 
-interface DeploymentConfig {
-  chainId: number
-  address: string
+interface DeploymentConfig extends DeploymentMetadata {
   abi: ConstructorParameters<typeof Contract>[1]
-  deployBlockNumber?: number
-  deployBlock?: number
-  accounts?: { label: string; address: string }[]
 }
 
 const deploymentData = deploymentConfig as DeploymentConfig

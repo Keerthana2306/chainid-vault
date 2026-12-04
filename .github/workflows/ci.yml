@@ -40,6 +40,8 @@ jobs:
 
       - name: Check frontend TypeScript
         working-directory: frontend
+        env:
+          VITE_NETWORK: sepolia
         run: npx tsc -b
 
       - name: Lint frontend
@@ -48,4 +50,6 @@ jobs:
 
       - name: Build frontend
         working-directory: frontend
+        env:
+          VITE_NETWORK: sepolia
         run: npm run build

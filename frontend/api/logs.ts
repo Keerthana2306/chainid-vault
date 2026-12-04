@@ -1,9 +1,21 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 import deployment from '../src/contract/deployment.json' with { type: 'json' }
+import type { DeploymentMetadata } from '../src/contract/deploymentTypes.js'
 
 const ETHERSCAN_API_URL = 'https://api.etherscan.io/v2/api'
 const CACHE_CONTROL = 's-maxage=15, stale-while-revalidate=60'
 const UINT_MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER
+const SEPOLIA_CHAIN_ID = 11155111
+
+const deploymentMetadata: DeploymentMetadata = {
+  chainId: deployment.chainId,
+  address: deployment.address,
+  deployBlockNumber:
+    'deployBlockNumber' in deployment &&
+    typeof deployment.deployBlockNumber === 'number'
+      ? deployment.deployBlockNumber
+      : undefined,
+}
 
 export interface LogsRequest {
   method?: string
@@ -63,6 +75,10 @@ export async function handleLogsRequest(
     sendJson(res, 405, { error: 'Method not allowed. Use GET.' })
     return
   }
+  if (deploymentMetadata.chainId !== SEPOLIA_CHAIN_ID) {
+    sendJson(res, 500, { error: 'The logs endpoint requires a Sepolia deployment.' })
+    return
+  }
   const configuredApiKey = apiKey?.trim()
   if (!configuredApiKey) {
     sendJson(res, 500, { error: 'ETHERSCAN_API_KEY is not configured on the server.' })
@@ -76,7 +92,7 @@ export async function handleLogsRequest(
     fromBlock = parseBlockParam(
       req.query.fromBlock,
       'fromBlock',
-      String(deployment.deployBlockNumber ?? 0),
+      String(deploymentMetadata.deployBlockNumber ?? 0),
     )
     toBlock = parseBlockParam(req.query.toBlock, 'toBlock', 'latest')
     page = parsePageParam(req.query.page)
@@ -86,10 +102,10 @@ export async function handleLogsRequest(
   }
 
   const search = new URLSearchParams({
-    chainid: '11155111',
+    chainid: String(SEPOLIA_CHAIN_ID),
     module: 'logs',
     action: 'getLogs',
-    address: deployment.address,
+    address: deploymentMetadata.address,
     fromBlock,
     toBlock,
     page,
