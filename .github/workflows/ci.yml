@@ -38,6 +38,10 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      - name: Run frontend regression tests
+        working-directory: frontend
+        run: npm test
+
       - name: Check frontend TypeScript
         working-directory: frontend
         env:

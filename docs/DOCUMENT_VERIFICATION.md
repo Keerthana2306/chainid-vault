@@ -20,6 +20,8 @@ The file stays in the browser. The application writes only the description and f
 
 The matching result is qualified by lifecycle status: a matching file can still belong to an expired or revoked certificate. The interface reports the file as matching while separately showing the expired or revoked status.
 
+The issue date comes from the asset's on-chain `createdAt` value. Expiry is read from the stored on-chain timestamp and lifecycle status from the contract; history availability does not gate these values. The date-only expiry form uses the issuer browser's local timezone and stores the following local midnight, or its first representable local time when a timezone transition skips midnight. Since the chain stores only a timestamp, not the originating timezone or selected date, a viewer in a different timezone may see a different calendar expiry date. The exact timestamp, shown in the viewer's local timezone, is authoritative.
+
 ## What the result does and does not prove
 
 - **Document integrity:** a match establishes that the selected bytes produce the same SHA-256 digest that is recorded in the asset description. It does not prove that the original file was truthful or accurate.

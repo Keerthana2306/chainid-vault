@@ -6,6 +6,7 @@ const ETHERSCAN_API_URL = 'https://api.etherscan.io/v2/api'
 const CACHE_CONTROL = 's-maxage=15, stale-while-revalidate=60'
 const UINT_MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER
 const SEPOLIA_CHAIN_ID = 11155111
+const UPSTREAM_TIMEOUT_MS = 8_000
 
 const deploymentMetadata: DeploymentMetadata = {
   chainId: deployment.chainId,
@@ -113,12 +114,22 @@ export async function handleLogsRequest(
     apikey: configuredApiKey,
   })
 
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS)
   try {
-    const upstream = await fetch(`${ETHERSCAN_API_URL}?${search.toString()}`)
+    const upstream = await fetch(`${ETHERSCAN_API_URL}?${search.toString()}`, {
+      signal: controller.signal,
+    })
     const body: unknown = await upstream.json()
     sendJson(res, upstream.status, redactApiKey(body, configuredApiKey))
   } catch {
-    sendJson(res, 502, { error: 'Could not retrieve logs from Etherscan.' })
+    if (controller.signal.aborted) {
+      sendJson(res, 504, { error: 'The Etherscan logs request timed out.' })
+    } else {
+      sendJson(res, 502, { error: 'Could not retrieve logs from Etherscan.' })
+    }
+  } finally {
+    clearTimeout(timeout)
   }
 }
 

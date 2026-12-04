@@ -2,7 +2,11 @@ import { useCallback, useEffect, useState } from 'react'
 import type { BrowserProvider } from 'ethers'
 import { verifyMessage } from 'ethers'
 import { accounts, didFor, friendlyContractError, getContract, labelFor, roleName, type RoleName } from './lib/contract'
-import { adjustToLocalClock } from './lib/chainTime'
+import {
+  certificateLifecycleStatus,
+  formatExpiryDate,
+  formatLocalDateTime,
+} from './lib/certificateLifecycle'
 import { addressExplorerUrl, chainId, chainName, deployment, isLocal } from './lib/network'
 import { useWallet } from './hooks/useWallet'
 import { AssetCard, DashboardCard, RoleBadge } from './components/DashboardCard'
@@ -22,6 +26,7 @@ interface AssetView {
   description: string
   createdAt: string | null
   lifecycleStatus: 'Valid' | 'Expiring soon' | 'Expired' | 'Revoked'
+  expiryDate: string | null
   expiresAt: string | null
 }
 
@@ -38,17 +43,6 @@ interface RegistryError {
   account: string
   provider: BrowserProvider
   message: string
-}
-
-function formatTimestamp(value: bigint | number): string | null {
-  const milliseconds = Number(value) * 1000
-  if (!Number.isFinite(milliseconds) || milliseconds <= 0 || milliseconds > 8.64e15) {
-    return null
-  }
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(milliseconds))
 }
 
 function WalletApp() {
@@ -151,14 +145,11 @@ function WalletApp() {
     ])
     const latestBlock = await wallet.provider.getBlock('latest')
     if (!latestBlock) throw new Error('Could not load the latest block timestamp')
-    const localNow = Date.now()
 
     const nextIdentity: IdentityView | null = identityRecord.did
       ? {
           did: identityRecord.did,
-          registeredAt: formatTimestamp(
-            adjustToLocalClock(identityRecord.registeredAt, latestBlock.timestamp, localNow),
-          ),
+          registeredAt: formatLocalDateTime(Number(identityRecord.registeredAt)),
           active: identityRecord.active,
         }
       : null
@@ -173,23 +164,20 @@ function WalletApp() {
         const expiryTimestamp = Number(expiry)
         const expirySet = expiryTimestamp > 0
         const status = Number(lifecycleStatus)
-        const lifecycleLabel = status === 2
-          ? 'Revoked'
-          : status === 1
-            ? 'Expired'
-            : expirySet && expiryTimestamp - latestBlock.timestamp < 30 * 24 * 60 * 60
-              ? 'Expiring soon'
-              : 'Valid'
+        const lifecycleLabel = certificateLifecycleStatus(
+          status,
+          expiryTimestamp,
+          latestBlock.timestamp,
+        )
         return {
           tokenId: BigInt(tokenId).toString(),
           name: record.name,
           description: record.description,
-          createdAt: formatTimestamp(
-            adjustToLocalClock(record.createdAt, latestBlock.timestamp, localNow),
-          ),
-          lifecycleStatus: lifecycleLabel as AssetView['lifecycleStatus'],
+          createdAt: formatLocalDateTime(Number(record.createdAt)),
+          lifecycleStatus: lifecycleLabel,
+          expiryDate: expirySet ? formatExpiryDate(expiryTimestamp) : null,
           expiresAt: expirySet
-            ? formatTimestamp(adjustToLocalClock(expiry, latestBlock.timestamp, localNow))
+            ? formatLocalDateTime(expiryTimestamp)
             : null,
         }
       }),

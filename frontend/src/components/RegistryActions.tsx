@@ -5,7 +5,8 @@ import { AuditTrail } from './AuditTrail'
 import { cleanAssetDescription, hashFile } from '../lib/documentFingerprint'
 import { GovernanceRisk } from './GovernanceRisk'
 import { chainName, isLocal, transactionExplorerUrl } from '../lib/network'
-import { queryFilterInChunks } from '../lib/queryLogs'
+import { clearLogCache, queryFilterInChunks } from '../lib/queryLogs'
+import { expiryTimestampForDateInput, localTimeZone } from '../lib/certificateLifecycle'
 
 interface OwnedAsset {
   tokenId: string
@@ -227,6 +228,7 @@ export function RegistryActions({
         entry.id === id ? { ...entry, status: 'success', message } : entry,
       ))
       await onSuccess()
+      clearLogCache()
       setAuditRefreshSignal((signal) => signal + 1)
     } catch (error) {
       if (isAccountSelectionRejection(error)) {
@@ -600,8 +602,8 @@ export function RegistryActions({
             <ActionPanel title="Set expiry" requirement="Admin" verified={verified}>
               <form onSubmit={(event) => {
                 event.preventDefault()
-                const expiryTimestamp = Math.floor(new Date(`${expiryDate}T23:59:59`).getTime() / 1000)
-                if (!expiryTokenId || !Number.isSafeInteger(expiryTimestamp) || expiryTimestamp <= 0) {
+                const expiryTimestamp = expiryTimestampForDateInput(expiryDate)
+                if (!expiryTokenId || expiryTimestamp === null) {
                   return recordAction('Set asset expiry', async () => {
                     throw Object.assign(new Error('Select an asset and a valid future expiry date'), {
                       shortMessage: 'Select an asset and a valid future expiry date',
@@ -630,7 +632,9 @@ export function RegistryActions({
                   />
                 </label>
                 {lifecycleTokenError && <p className="form-error" role="alert">{lifecycleTokenError}</p>}
-                <p className="form-hint">An expiry can only be set once per asset.</p>
+                <p className="form-hint">
+                  The certificate remains valid through the selected date in your browser timezone ({localTimeZone()}); expiry takes effect at midnight at the start of the following date. An expiry can only be set once per asset.
+                </p>
                 <button className="button button-primary" disabled={pending !== null || lifecycleTokenIds.length === 0} type="submit">
                   {pending === 'Set asset expiry' ? pendingLabel(activity) : 'Set expiry'}
                 </button>

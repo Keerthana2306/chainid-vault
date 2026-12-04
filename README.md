@@ -19,7 +19,7 @@ This is a test-network demonstration, not a production identity provider or a re
 - Set a one-time asset expiry or permanently revoke an asset with an on-chain reason.
 - Verify an asset without connecting a wallet and compare a local file's SHA-256 digest with its on-chain fingerprint.
 - Browse identity, role, asset, approval, and custody events in the Audit Trail and Governance & Risk views.
-- Retrieve Sepolia history through the Etherscan V2 API behind a server-side Vercel function, with JSON-RPC fallback.
+- Retrieve Sepolia event history through the Etherscan V2 API behind a server-side Vercel function; local Hardhat history uses JSON-RPC.
 - Sign a nonce-bearing DID challenge with MetaMask to demonstrate wallet control.
 
 ## Architecture
@@ -74,7 +74,9 @@ For sign-in, the browser creates a random nonce-bearing message, asks MetaMask t
 
 ## Asset lifecycle
 
-An Admin can set an expiry once. The UI shows **Expiring soon** when an otherwise valid asset expires within 30 days. An Admin can also permanently revoke an asset and record a reason. Revocation takes precedence over expiry and blocks transfers; expiry alone is reported as a status and does not block transfers. Revocation does not burn the NFT.
+An Admin can set an expiry once. The date picker interprets the selected calendar date in the issuer's browser-local timezone and stores the timestamp for midnight at the start of the following local date (or the first representable local time if a timezone transition skips midnight). The selected date therefore remains valid through that day; the contract treats the timestamp as an exclusive boundary (`block.timestamp >= expiry`). The UI shows **Expiring soon** when an otherwise valid asset expires within 30 days. An Admin can also permanently revoke an asset and record a reason. Revocation takes precedence over expiry and blocks transfers; expiry alone is reported as a status and does not block transfers. Revocation does not burn the NFT.
+
+The contract stores the resulting Unix timestamp, not the originating timezone or selected date. Dates and exact timestamps are rendered in each viewer's browser-local timezone, so a viewer in another timezone may see a different calendar date. The exact on-chain timestamp is authoritative; existing records are displayed from their stored value and are not rewritten.
 
 ## Document verification
 
@@ -84,9 +86,9 @@ The public Verify page compares a selected file's digest with that fingerprint. 
 
 ## Event history
 
-The Audit Trail and Governance & Risk views use the contract's events. On Sepolia, the frontend fetches up to 20 pages of 1,000 logs through `/api/logs`, caches them for 60 seconds, and filters and decodes them in the browser. If Etherscan is unavailable, the frontend falls back to chunked JSON-RPC queries. Local mode uses JSON-RPC directly. Verification state reads are independent of history, so a history-provider failure does not hide the verification result.
+The Audit Trail and Governance & Risk views use the contract's events. On Sepolia, the frontend fetches up to 20 pages of 1,000 logs through `/api/logs`, caches them in memory and `sessionStorage` for 60 seconds, then filters and decodes them in the browser. Etherscan zero indexes encoded as `"0x"` are normalized, and log timestamps are retained to avoid unnecessary block lookups. Rate limits are retried; other Etherscan failures are shown as history errors and do not trigger an unreliable full-history RPC scan. Local mode uses chunked JSON-RPC directly. Verification state reads are independent of history, so a history-provider failure does not hide the verification result.
 
-History completeness depends on Etherscan and public RPC availability and is subject to the 20,000-log Etherscan page cap. See [Architecture](./docs/ARCHITECTURE.md).
+History completeness depends on Etherscan availability and is subject to the 20,000-log page cap. An empty successful response is distinct from a failed history request. See [Architecture](./docs/ARCHITECTURE.md).
 
 ## Repository structure
 
@@ -167,7 +169,13 @@ npx hardhat compile
 npm test
 ```
 
-The current Hardhat suite has 26 passing tests.
+The verified suite contains 26 passing Hardhat tests. From `frontend/`, run the frontend regressions as well:
+
+```sh
+npm test
+```
+
+The verified frontend suite contains 14 regression tests, including timezone-aware expiry boundaries, lifecycle states, Etherscan empty/failure/success handling, timestamp preservation, and local/Sepolia network configuration.
 
 From `frontend/`:
 

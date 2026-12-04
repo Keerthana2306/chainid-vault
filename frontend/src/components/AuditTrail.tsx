@@ -4,6 +4,8 @@ import { asAddress, displayAddress, eventDetails, queryAuditEvents, roleLabel } 
 import { getContract, roleName, type RoleName } from '../lib/contract'
 import { RoleBadge } from './DashboardCard'
 import { deployment, tokenExplorerUrl, transactionExplorerUrl } from '../lib/network'
+import { clearLogCache } from '../lib/queryLogs'
+import { formatLocalDateTime } from '../lib/certificateLifecycle'
 
 interface AuditTrailProps {
   provider: BrowserProvider
@@ -31,10 +33,7 @@ interface IdentityEntry {
 }
 
 function formatTime(timestamp: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  }).format(new Date(timestamp * 1000))
+  return formatLocalDateTime(timestamp) ?? 'Date unavailable'
 }
 
 function shortHash(hash: string): string {
@@ -62,11 +61,13 @@ export function AuditTrail({ provider, refreshSignal }: AuditTrailProps) {
   const [addressFilter, setAddressFilter] = useState('')
   const [tokenFilter, setTokenFilter] = useState('')
   const [timelineTokenId, setTimelineTokenId] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [loadedAt, setLoadedAt] = useState<string | null>(null)
 
   const loadEvents = useCallback(async () => {
+    setLoading(true)
+    setError(null)
     try {
       const contract = getContract(provider)
       const allLogs = await queryAuditEvents(contract)
@@ -138,6 +139,8 @@ export function AuditTrail({ provider, refreshSignal }: AuditTrailProps) {
         ? loadError as { shortMessage?: string; message?: string }
         : {}
       setError(details.shortMessage ?? details.message ?? 'Could not load contract events.')
+    } finally {
+      setLoading(false)
     }
   }, [provider])
 
@@ -145,13 +148,9 @@ export function AuditTrail({ provider, refreshSignal }: AuditTrailProps) {
     void Promise.resolve().then(loadEvents)
   }, [loadEvents, refreshSignal])
 
-  const refreshEvents = async () => {
-    setLoading(true)
-    try {
-      await loadEvents()
-    } finally {
-      setLoading(false)
-    }
+  const refreshEvents = () => {
+    clearLogCache()
+    void loadEvents()
   }
 
   const visibleEntries = useMemo(() => {
@@ -195,7 +194,7 @@ export function AuditTrail({ provider, refreshSignal }: AuditTrailProps) {
         </div>
         <div className="audit-refresh">
           {loadedAt && <span className="count-label">Updated {loadedAt}</span>}
-          <button className="button button-small button-quiet" disabled={loading} onClick={() => void refreshEvents()}>
+          <button className="button button-small button-quiet" disabled={loading} onClick={refreshEvents}>
             {loading ? 'Loading…' : 'Refresh'}
           </button>
         </div>
@@ -239,7 +238,9 @@ export function AuditTrail({ provider, refreshSignal }: AuditTrailProps) {
             </table>
           </div>
         ) : (
-          <div className="audit-empty">{!loadedAt || loading ? 'Loading identities…' : 'No registered identities found.'}</div>
+          <div className="audit-empty">
+            {loading ? 'Loading identities…' : error ? 'Identity history is unavailable.' : 'No registered identities found.'}
+          </div>
         )}
       </section>
 
@@ -252,7 +253,11 @@ export function AuditTrail({ provider, refreshSignal }: AuditTrailProps) {
           <label className="timeline-select">
             <span>Token ID</span>
             <select onChange={(event) => setTimelineTokenId(event.target.value)} value={timelineTokenId}>
-              {!entries.some((entry) => entry.name === 'AssetMinted') && <option value="">No minted assets</option>}
+              {!entries.some((entry) => entry.name === 'AssetMinted') && (
+                <option value="">
+                  {loading ? 'Loading asset history…' : error ? 'Asset history unavailable' : 'No minted assets'}
+                </option>
+              )}
               {[...new Set(entries
                 .filter((entry) => entry.name === 'AssetMinted')
                 .map((entry) => entry.tokenId)
@@ -296,6 +301,11 @@ export function AuditTrail({ provider, refreshSignal }: AuditTrailProps) {
               </ol>
             ) : <div className="audit-empty">No timeline events for this token.</div>}
           </>
+        )}
+        {!timelineTokenId && (
+          <div className="audit-empty">
+            {loading ? 'Loading asset history…' : error ? 'Asset timeline is unavailable.' : 'No minted assets found.'}
+          </div>
         )}
       </section>
 
@@ -364,7 +374,9 @@ export function AuditTrail({ provider, refreshSignal }: AuditTrailProps) {
                 </tr>
               ))}
               {!visibleEntries.length && (
-                <tr><td className="audit-empty-cell" colSpan={6}>{!loadedAt || loading ? 'Loading events…' : 'No matching events.'}</td></tr>
+                <tr><td className="audit-empty-cell" colSpan={6}>
+                  {loading ? 'Loading events…' : error ? 'Event history is unavailable.' : 'No matching events.'}
+                </td></tr>
               )}
             </tbody>
           </table>

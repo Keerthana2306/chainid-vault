@@ -1,6 +1,7 @@
 import { Contract, ZeroAddress, type EventFragment, type Result } from 'ethers'
 import { labelFor, roleName } from './contract'
 import { queryFilterInChunks, type TimestampedEventLog } from './queryLogs'
+import { formatExpiryDate, formatLocalDateTime } from './certificateLifecycle'
 
 export interface QueriedAuditEvent {
   name: string
@@ -97,11 +98,18 @@ export function eventDetails(name: string, args: Result): AuditEventDetails {
         details: `Transferred token #${token} from ${displayAddress(address('from'))} to ${displayAddress(address('to'))}`,
       }
     case 'AssetExpirySet':
-      return {
-        actor,
-        subjectAddress: null,
-        tokenId: token,
-        details: `Set token #${token} expiry to ${new Date(Number(args.expiry) * 1000).toLocaleDateString()}`,
+      {
+        const expiry = Number(args.expiry)
+        const calendarDate = formatExpiryDate(expiry)
+        const timestamp = formatLocalDateTime(expiry)
+        return {
+          actor,
+          subjectAddress: null,
+          tokenId: token,
+          details: calendarDate && timestamp
+            ? `Set token #${token} expiry date to ${calendarDate}; exact expiry timestamp ${timestamp}`
+            : `Set token #${token} expiry`,
+        }
       }
     case 'AssetRevoked':
       return {

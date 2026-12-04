@@ -17,6 +17,7 @@ interface AssetView {
   description: string
   createdAt: string | null
   lifecycleStatus: 'Valid' | 'Expiring soon' | 'Expired' | 'Revoked'
+  expiryDate: string | null
   expiresAt: string | null
 }
 
@@ -86,7 +87,10 @@ export function AssetCard({ asset }: { asset: AssetView }) {
       <div className={`asset-lifecycle-badge lifecycle-${asset.lifecycleStatus.toLowerCase().replaceAll(' ', '-')}`}>
         {asset.lifecycleStatus}
       </div>
-      <div className="asset-expiry-date">{asset.expiresAt ? `Expires ${asset.expiresAt}` : 'No expiry set'}</div>
+      <div className="asset-expiry-date">
+        {asset.expiryDate ? `Expiry date: ${asset.expiryDate}` : asset.expiresAt ? 'Expiry date unavailable' : 'No expiry set'}
+        {asset.expiresAt && <span>Exact expiry timestamp: {asset.expiresAt}</span>}
+      </div>
       <h3>{asset.name}</h3>
       <p className="asset-description">{cleanAssetDescription(asset.description) || 'No description provided.'}</p>
       <div className="asset-created">

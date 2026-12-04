@@ -1153,6 +1153,10 @@ h1 {
   font-size: 10px;
 }
 
+.asset-expiry-date span {
+  display: block;
+}
+
 .asset-card h3 {
   margin: 0 0 6px;
   color: var(--ink);

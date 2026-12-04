@@ -4,6 +4,11 @@ import { contractAbi, contractAddress, labelFor } from '../lib/contract'
 import { cleanAssetDescription, hashFile, parseDocumentFingerprint } from '../lib/documentFingerprint'
 import { addressExplorerUrl, chainId, chainName, deployment, explorerUrl, isLocal, rpcUrls, tokenExplorerUrl, transactionExplorerUrl } from '../lib/network'
 import { clearLogCache, queryAssetHistory } from '../lib/queryLogs'
+import {
+  certificateLifecycleStatus,
+  formatExpiryDate,
+  formatLocalDateTime,
+} from '../lib/certificateLifecycle'
 
 interface CustodyEvent {
   name: 'AssetMinted' | 'AssetTransferred'
@@ -129,10 +134,7 @@ function displayAddress(address: string): string {
 }
 
 function formatTime(timestamp: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  }).format(new Date(timestamp * 1000))
+  return formatLocalDateTime(timestamp) ?? 'Date unavailable'
 }
 
 function isAddress(value: unknown): value is string {
@@ -159,6 +161,7 @@ export function VerifyPage({ initialTokenId }: VerifyPageProps) {
   const [fileError, setFileError] = useState<string | null>(null)
   const [hashingFile, setHashingFile] = useState(false)
   const historyRequestId = useRef(0)
+  const verificationRequestId = useRef(0)
 
   const loadHistory = async (verifiedRecord: VerificationRecord) => {
     const requestId = ++historyRequestId.current
@@ -233,10 +236,13 @@ export function VerifyPage({ initialTokenId }: VerifyPageProps) {
 
   const loadRecord = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault()
+    verificationRequestId.current += 1
+    const verificationId = verificationRequestId.current
     const requestedTokenId = tokenId.trim()
     if (!/^\d+$/.test(requestedTokenId)) {
       setError('Enter a valid token ID.')
       setRecord(null)
+      setLoading(false)
       return
     }
 
@@ -262,16 +268,12 @@ export function VerifyPage({ initialTokenId }: VerifyPageProps) {
           providerCall('assetStatus(tokenId)', () => contract.assetStatus(BigInt(requestedTokenId))),
           providerCall('expiryOf(tokenId)', () => contract.expiryOf(BigInt(requestedTokenId))),
         ])
+        if (verificationId !== verificationRequestId.current) return
         const expiryTimestamp = Number(expiry)
-        const status = Number(lifecycleStatus)
-        const now = Math.floor(Date.now() / 1000)
-        const currentLifecycleStatus = status === 2
-          ? 'Revoked'
-          : status === 1 || (expiryTimestamp > 0 && expiryTimestamp <= now)
-            ? 'Expired'
-            : expiryTimestamp > 0 && expiryTimestamp - now < 30 * 24 * 60 * 60
-              ? 'Expiring soon'
-              : 'Valid'
+        const currentLifecycleStatus = certificateLifecycleStatus(
+          Number(lifecycleStatus),
+          expiryTimestamp,
+        )
         const verifiedRecord: VerificationRecord = {
           name: asset.name,
           description: cleanAssetDescription(asset.description),
@@ -288,10 +290,28 @@ export function VerifyPage({ initialTokenId }: VerifyPageProps) {
         }
         setRecord(verifiedRecord)
         setLoading(false)
+        void providerCall('getBlock(latest)', async () => {
+          const block = await provider.getBlock('latest')
+          if (!block) throw new Error('Could not load the latest block timestamp.')
+          return block
+        }).then((latestBlock) => {
+          if (verificationId !== verificationRequestId.current) return
+          const refinedStatus = certificateLifecycleStatus(
+            Number(lifecycleStatus),
+            expiryTimestamp,
+            latestBlock.timestamp,
+          )
+          setRecord((current) => current?.tokenId === verifiedRecord.tokenId
+            ? { ...current, lifecycleStatus: refinedStatus }
+            : current)
+        }).catch((blockError: unknown) => {
+          logProviderFailure('getBlock(latest)', blockError)
+        })
         void loadOwnerDid(verifiedRecord)
         void loadHistory(verifiedRecord)
         return
       } catch (loadError) {
+        if (verificationId !== verificationRequestId.current) return
         lastError = loadError
         if (readingOwner && errorDetails(loadError).code === 'CALL_EXCEPTION') {
           logProviderFailure('state reads', loadError)
@@ -411,7 +431,7 @@ export function VerifyPage({ initialTokenId }: VerifyPageProps) {
         <>
           {historyError && (
             <div className="notice notice-warning" role="status">
-              <span>History is temporarily unavailable from public RPCs</span>
+              <span>History is temporarily unavailable from Etherscan. {historyError}</span>
               <button
                 className="button button-small button-quiet"
                 disabled={historyLoading}
@@ -427,7 +447,12 @@ export function VerifyPage({ initialTokenId }: VerifyPageProps) {
           )}
           <section className={`lifecycle-banner lifecycle-${record.lifecycleStatus.toLowerCase().replaceAll(' ', '-')}`} aria-live="polite">
             <strong>Certificate status: {record.lifecycleStatus}</strong>
-            <span>{record.expiresAt ? `Expires ${formatTime(record.expiresAt)}` : 'No expiry set'}</span>
+            {record.expiresAt ? (
+              <>
+                <span>Expiry date: {formatExpiryDate(record.expiresAt) ?? 'Date unavailable'}</span>
+                <span>Exact expiry timestamp: {formatTime(record.expiresAt)}</span>
+              </>
+            ) : <span>No expiry set</span>}
             {record.lifecycleStatus === 'Revoked' && record.revokeReason && (
               <span>Revocation reason: {record.revokeReason}</span>
             )}

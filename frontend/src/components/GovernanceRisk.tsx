@@ -3,6 +3,8 @@ import { ZeroAddress, type BrowserProvider, type Result } from 'ethers'
 import { ADMIN, getContract } from '../lib/contract'
 import { asAddress, displayAddress, eventDetails, queryAuditEvents } from '../lib/auditEvents'
 import { tokenExplorerUrl, transactionExplorerUrl } from '../lib/network'
+import { formatExpiryDate, formatLocalDateTime } from '../lib/certificateLifecycle'
+import { clearLogCache } from '../lib/queryLogs'
 
 function TokenReference({ tokenId }: { tokenId: string }) {
   const url = tokenExplorerUrl(tokenId)
@@ -55,10 +57,12 @@ const ROLE_CHANGE_EVENTS = new Set(['RoleAssigned', 'RoleGranted', 'RoleRevoked'
 const SEVEN_DAYS_SECONDS = 7 * 24 * 60 * 60
 
 function formatTime(timestamp: number): string {
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(timestamp * 1000))
+  return formatLocalDateTime(timestamp) ?? 'Date unavailable'
+}
+
+function expirySummary(expiry: number): string {
+  if (expiry <= 0) return 'No expiry set'
+  return `Expiry date: ${formatExpiryDate(expiry) ?? 'Date unavailable'} · Exact expiry timestamp: ${formatTime(expiry)}`
 }
 
 function isAdmin(roles: string[]): boolean {
@@ -275,7 +279,10 @@ export function GovernanceRisk({ provider, refreshSignal }: GovernanceRiskProps)
         </div>
         <div className="governance-refresh">
           {data && <span className="count-label">Updated {data.refreshedAt}</span>}
-          <button className="button button-small button-quiet" disabled={loading} onClick={() => void loadGovernanceData()}>
+          <button className="button button-small button-quiet" disabled={loading} onClick={() => {
+            clearLogCache()
+            void loadGovernanceData()
+          }}>
             {loading ? 'Loading…' : 'Refresh'}
           </button>
         </div>
@@ -369,7 +376,12 @@ export function GovernanceRisk({ provider, refreshSignal }: GovernanceRiskProps)
             <p>{!data ? (loading ? 'Loading asset expiry data…' : 'Asset expiry data is unavailable.') : expiringAssets.length ? `${expiringAssets.length} asset${expiringAssets.length === 1 ? '' : 's'} expiring within 30 days.` : 'No assets expire within 30 days.'}</p>
             {expiringAssets.length > 0 && (
               <ul className="risk-detail-list">
-                {expiringAssets.map((asset) => <li key={asset.tokenId}><TokenReference tokenId={asset.tokenId} /> · {formatTime(asset.expiry)}</li>)}
+                {expiringAssets.map((asset) => (
+                  <li key={asset.tokenId}>
+                    <TokenReference tokenId={asset.tokenId} />
+                    {' · '}{expirySummary(asset.expiry)}
+                  </li>
+                ))}
               </ul>
             )}
           </article>
@@ -380,7 +392,9 @@ export function GovernanceRisk({ provider, refreshSignal }: GovernanceRiskProps)
             <p>{!data ? (loading ? 'Loading asset status…' : 'Asset status is unavailable.') : expiredAssets.length ? `${expiredAssets.length} expired asset${expiredAssets.length === 1 ? '' : 's'}.` : 'No expired assets.'}</p>
             {expiredAssets.length > 0 && (
               <ul className="risk-detail-list">
-                {expiredAssets.map((asset) => <li key={asset.tokenId}><TokenReference tokenId={asset.tokenId} /></li>)}
+                {expiredAssets.map((asset) => (
+                  <li key={asset.tokenId}><TokenReference tokenId={asset.tokenId} /> · {expirySummary(asset.expiry)}</li>
+                ))}
               </ul>
             )}
           </article>
@@ -391,7 +405,9 @@ export function GovernanceRisk({ provider, refreshSignal }: GovernanceRiskProps)
             <p>{!data ? (loading ? 'Loading asset status…' : 'Asset status is unavailable.') : revokedCertificateAssets.length ? `${revokedCertificateAssets.length} permanently revoked asset${revokedCertificateAssets.length === 1 ? '' : 's'}.` : 'No revoked assets.'}</p>
             {revokedCertificateAssets.length > 0 && (
               <ul className="risk-detail-list">
-                {revokedCertificateAssets.map((asset) => <li key={asset.tokenId}><TokenReference tokenId={asset.tokenId} /></li>)}
+                {revokedCertificateAssets.map((asset) => (
+                  <li key={asset.tokenId}><TokenReference tokenId={asset.tokenId} /> · {expirySummary(asset.expiry)}</li>
+                ))}
               </ul>
             )}
           </article>
@@ -423,7 +439,9 @@ export function GovernanceRisk({ provider, refreshSignal }: GovernanceRiskProps)
             ))}
           </div>
         ) : (
-          <div className="audit-empty">{loading ? 'Loading event counts…' : 'No contract events found.'}</div>
+          <div className="audit-empty">
+            {loading ? 'Loading event counts…' : error ? 'Contract event history is unavailable.' : 'No contract events found.'}
+          </div>
         )}
       </section>
     </section>

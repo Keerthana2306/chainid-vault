@@ -24,7 +24,11 @@ Admins can set an expiry once with `setAssetExpiry`; the expiry must be in the f
 | `1` | Expired |
 | `2` | Revoked; this takes precedence over expiry |
 
-The frontend labels a status-`0` asset as **Expiring soon** when its expiry is within 30 days. This is a presentation rule, not a separate contract status.
+The contract treats the expiry as an exclusive boundary: status changes to expired when `block.timestamp >= expiry`. The frontend date picker interprets the chosen date in the issuer's browser-local timezone and stores midnight at the start of the following local date (or the first representable local time if a timezone transition skips midnight), so the certificate remains valid throughout the chosen date. Calendar arithmetic is local-time and DST-aware; there is no fixed timezone offset.
+
+Only the Unix expiry timestamp is stored on-chain. The issuer timezone and original date-only input are not persisted. The UI formats the selected calendar expiry date and exact timestamp using the viewer's browser-local timezone, so viewers in another timezone may see a different calendar date. The exact stored timestamp and contract status are authoritative. Existing on-chain expiry values are not modified to fit the newer date-picker semantics.
+
+The frontend labels a status-`0` asset as **Expiring soon** when its expiry is within 30 days of the latest chain timestamp. This is a presentation rule, not a separate contract status.
 
 `revokeAsset` permanently marks an asset revoked and records a reason. It does not burn the NFT: `ownerOf` continues to return its owner. Revoked assets cannot be transferred. Expiry is reported by the contract but does not itself block transfers.
 

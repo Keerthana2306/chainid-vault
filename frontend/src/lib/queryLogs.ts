@@ -11,22 +11,19 @@ import {
   type TopicFilter,
 } from 'ethers'
 import { chainId, deployment, isLocal, rpcUrls } from './network'
+import {
+  fetchEtherscanLogs,
+  matchesEtherscanTopics,
+  parseEtherscanQuantity,
+  attachLogTimestamp,
+  decodeEventLogs,
+  type TimestampedEventLog,
+  type EtherscanLog,
+} from './historyApi'
 
 type EventQuery = string | DeferredTopicFilter | EventFilter | TopicFilter
 type RawLog = ReturnType<Log['toJSON']>
-export type TimestampedEventLog = EventLog & { timeStamp?: number }
-
-interface EtherscanLog {
-  address: string
-  blockHash: string
-  blockNumber: string
-  data: string
-  logIndex: string
-  timeStamp: string
-  topics: string[]
-  transactionHash: string
-  transactionIndex: string
-}
+export type { TimestampedEventLog } from './historyApi'
 
 interface EtherscanCache {
   expiresAt: number
@@ -169,69 +166,11 @@ function storeEtherscanCache(cache: EtherscanCache): void {
   }
 }
 
-function responseMessage(body: unknown): string {
-  if (typeof body !== 'object' || body === null) return String(body)
-  const details = body as { message?: unknown; result?: unknown; error?: unknown }
-  return [details.message, details.result, details.error]
-    .filter((value) => value !== undefined)
-    .map((value) => typeof value === 'string' ? value : JSON.stringify(value))
-    .join(' ')
-}
-
-function isRateLimitMessage(message: string): boolean {
-  return /rate.?limit|too many requests|maximum rate|try again later/i.test(message)
-}
-
-async function fetchEtherscanPage(page: number): Promise<EtherscanLog[]> {
-  for (let attempt = 0; attempt < MAX_PROVIDER_ATTEMPTS; attempt += 1) {
-    let response: Response
-    let body: unknown
-    try {
-      response = await fetch(
-        `/api/logs?fromBlock=${deployment.deployBlock}&toBlock=latest&page=${page}`,
-      )
-      body = await response.json() as unknown
-    } catch {
-      throw new Error('Could not reach the Etherscan logs proxy.')
-    }
-
-    const message = responseMessage(body)
-    if (isRateLimitMessage(message) || response.status === 429) {
-      if (attempt < MAX_PROVIDER_ATTEMPTS - 1) {
-        await wait(300 * 2 ** attempt)
-        continue
-      }
-      throw new Error('Etherscan rate limit exceeded.')
-    }
-
-    if (!response.ok) {
-      throw new Error(`Etherscan logs request failed with HTTP ${response.status}.`)
-    }
-
-    if (typeof body !== 'object' || body === null) {
-      throw new Error('Etherscan returned an invalid logs response.')
-    }
-    const result = (body as { result?: unknown }).result
-    if (
-      typeof result === 'string' &&
-      /no records found/i.test(result)
-    ) {
-      return []
-    }
-    if (Array.isArray(result)) return result as EtherscanLog[]
-    throw new Error(message || 'Etherscan returned an invalid logs response.')
-  }
-  throw new Error('Etherscan rate limit exceeded.')
-}
-
 async function fetchAllEtherscanLogs(): Promise<EtherscanLog[]> {
-  const logs: EtherscanLog[] = []
-  for (let page = 1; page <= ETHERSCAN_PAGE_LIMIT; page += 1) {
-    const pageLogs = await fetchEtherscanPage(page)
-    logs.push(...pageLogs)
-    if (pageLogs.length < ETHERSCAN_PAGE_SIZE) break
-  }
-  return logs
+  return fetchEtherscanLogs(deployment.deployBlock, {
+    pageSize: ETHERSCAN_PAGE_SIZE,
+    pageLimit: ETHERSCAN_PAGE_LIMIT,
+  })
 }
 
 async function getEtherscanLogs(): Promise<EtherscanLog[]> {
@@ -262,11 +201,7 @@ async function getEtherscanLogs(): Promise<EtherscanLog[]> {
 }
 
 function blockNumberFromEtherscan(value: string): number {
-  const number = Number(BigInt(value))
-  if (!Number.isSafeInteger(number) || number < 0) {
-    throw new Error('Etherscan returned an invalid block number.')
-  }
-  return number
+  return parseEtherscanQuantity(value, 'block number')
 }
 
 function toEventLog(contract: Contract, raw: EtherscanLog): TimestampedEventLog | null {
@@ -275,30 +210,16 @@ function toEventLog(contract: Contract, raw: EtherscanLog): TimestampedEventLog 
     blockHash: raw.blockHash,
     blockNumber: blockNumberFromEtherscan(raw.blockNumber),
     data: raw.data,
-    index: Number(BigInt(raw.logIndex)),
+    index: parseEtherscanQuantity(raw.logIndex, 'log index', true),
     removed: false,
     topics: raw.topics,
     transactionHash: raw.transactionHash,
-    transactionIndex: Number(BigInt(raw.transactionIndex)),
+    transactionIndex: parseEtherscanQuantity(raw.transactionIndex, 'transaction index', true),
   } satisfies LogParams, providerInstances[0])
   const parsed = contract.interface.parseLog(log)
   if (!parsed) return null
   const eventLog = new EventLog(log, contract.interface, parsed.fragment)
-  Object.defineProperty(eventLog, 'timeStamp', {
-    value: Number(BigInt(raw.timeStamp)),
-    enumerable: true,
-  })
-  return eventLog as TimestampedEventLog
-}
-
-function matchesTopics(log: EtherscanLog, topics: TopicFilter): boolean {
-  return topics.every((expected, index) => {
-    if (expected === null) return true
-    const actual = log.topics[index]?.toLowerCase()
-    if (!actual) return false
-    const options = Array.isArray(expected) ? expected : [expected]
-    return options.some((topic) => topic.toLowerCase() === actual)
-  })
+  return attachLogTimestamp(eventLog, parseEtherscanQuantity(raw.timeStamp, 'timestamp'))
 }
 
 async function getLatestBlock(): Promise<number> {
@@ -426,29 +347,18 @@ async function queryRawLogs(
   fromBlock = deployment.deployBlock,
 ): Promise<Log[]> {
   if (!isLocal) {
-    try {
-      const topics = await normalizedTopics(contract, filter)
-      const allLogs = await getEtherscanLogs()
-      return allLogs
-        .filter((log) => blockNumberFromEtherscan(log.blockNumber) >= fromBlock)
-        .filter((log) => matchesTopics(log, topics))
-        .flatMap((log) => {
-          const parsed = toEventLog(contract, log)
-          return parsed ? [parsed] : []
-        })
-        .sort((left, right) => left.blockNumber - right.blockNumber || left.index - right.index)
-    } catch {
-      return queryRpcLogs(contract, filter, fromBlock)
-    }
+    const topics = await normalizedTopics(contract, filter)
+    const allLogs = await getEtherscanLogs()
+    return allLogs
+      .filter((log) => blockNumberFromEtherscan(log.blockNumber) >= fromBlock)
+      .filter((log) => matchesEtherscanTopics(log, topics))
+      .flatMap((log) => {
+        const parsed = toEventLog(contract, log)
+        return parsed ? [parsed] : []
+      })
+      .sort((left, right) => left.blockNumber - right.blockNumber || left.index - right.index)
   }
   return queryRpcLogs(contract, filter, fromBlock)
-}
-
-function decodeLogs(contract: Contract, logs: Log[]): Array<TimestampedEventLog | Log> {
-  return logs.map((log) => {
-    const parsed = contract.interface.parseLog(log)
-    return parsed ? new EventLog(log, contract.interface, parsed.fragment) : log
-  })
 }
 
 export function clearLogCache(): void {
@@ -475,7 +385,7 @@ export async function queryFilterInChunks(
   wrapProviderError?: (method: string, error: unknown) => Error,
 ): Promise<(TimestampedEventLog | Log)[]> {
   try {
-    return decodeLogs(contract, await queryRawLogs(contract, filter, fromBlock))
+    return decodeEventLogs(contract, await queryRawLogs(contract, filter, fromBlock))
   } catch (error) {
     throw wrapProviderError?.('eth_getLogs (resilient chunk query)', error) ?? error
   }

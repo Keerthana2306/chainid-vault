@@ -23,7 +23,8 @@ A matching SHA-256 fingerprint checks byte-level integrity against the on-chain 
 
 - The contract is not upgradeable and has no documented independent security audit.
 - Expiry is reported as a lifecycle status but does not block transfers. Asset revocation is permanent and blocks transfers.
-- Public RPC providers and Etherscan may rate-limit, prune, or become unavailable. Event-history retrieval is best effort, has a 20,000-log Etherscan page cap, and uses RPC fallback.
+- Etherscan may rate-limit or become unavailable. Sepolia event-history requests retry rate limits and surface other failures; they do not silently trigger a large historical RPC scan. History is still best effort and limited to 20,000 Etherscan logs per retrieval. Local Hardhat history uses JSON-RPC.
+- Expiry input uses the issuer browser's local timezone, while the contract stores only a Unix timestamp. If a timezone transition skips midnight, the next date's first representable local time is used as the boundary. The original timezone/date is not stored, so viewers in other timezones may see a different calendar date. Always compare the exact on-chain timestamp; display conversion does not change stored records.
 - Sepolia is a public test network. Do not use the test deployment as a production registry or store data whose disclosure would cause harm.
 
 ## Secret review

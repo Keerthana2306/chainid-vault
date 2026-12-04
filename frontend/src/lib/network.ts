@@ -1,39 +1,24 @@
 import deploymentConfig from '../contract/deployment.json'
 import type { DeploymentMetadata } from '../contract/deploymentTypes'
 import type { Contract } from 'ethers'
+import { resolveNetworkConfiguration } from './networkConfig'
 
 interface DeploymentConfig extends DeploymentMetadata {
   abi: ConstructorParameters<typeof Contract>[1]
 }
 
 const deploymentData = deploymentConfig as DeploymentConfig
-const selectedNetwork = import.meta.env.VITE_NETWORK
+const network = resolveNetworkConfiguration({
+  selectedNetwork: import.meta.env.VITE_NETWORK,
+  deploymentChainId: deploymentData.chainId,
+  configuredRpcUrls: import.meta.env.VITE_RPC_URLS,
+  configuredRpcUrl: import.meta.env.VITE_RPC_URL,
+})
 
-if (selectedNetwork && selectedNetwork !== 'local' && selectedNetwork !== 'sepolia') {
-  throw new Error('VITE_NETWORK must be either "local" or "sepolia".')
-}
-
-export const isLocal = selectedNetwork !== 'sepolia'
-export const chainId = isLocal ? 31337 : 11155111
-export const chainName = isLocal ? 'Hardhat Local' : 'Sepolia'
-if (deploymentData.chainId !== chainId) {
-  throw new Error(
-    `The selected ${chainName} network does not match the deployment JSON chain ID ${deploymentData.chainId}. Run npm run sync-deployment.`,
-  )
-}
-const defaultRpcUrls = isLocal
-  ? ['http://127.0.0.1:8545']
-  : ['https://ethereum-sepolia-rpc.publicnode.com', 'https://1rpc.io/sepolia']
-const configuredRpcUrls: string[] | undefined = import.meta.env.VITE_RPC_URLS
-  ?.split(',')
-  .map((url: string) => url.trim())
-  .filter(Boolean)
-
-export const rpcUrls = configuredRpcUrls?.length
-  ? configuredRpcUrls
-  : import.meta.env.VITE_RPC_URL
-    ? [import.meta.env.VITE_RPC_URL]
-    : defaultRpcUrls
+export const isLocal = network.isLocal
+export const chainId = network.chainId
+export const chainName = network.chainName
+export const rpcUrls = network.rpcUrls
 export const rpcUrl = rpcUrls[0]
 export const explorerUrl = isLocal ? null : 'https://sepolia.etherscan.io'
 export const deployment = {

@@ -39,9 +39,15 @@ flowchart LR
 
 Verification reads `ownerOf`, `getAsset`, `assetStatus`, and `expiryOf` independently of event history. It can show the record and lifecycle status even when history retrieval fails. Issuer and custody details are derived from events and are best effort.
 
-For Sepolia, the frontend first retrieves contract logs through `/api/logs` and Etherscan V2. Results are filtered and decoded in the browser and cached in memory and `sessionStorage` for 60 seconds. If the Etherscan request fails, the frontend falls back to chunked JSON-RPC queries using the configured public providers. Local mode uses JSON-RPC directly. Provider capabilities and public API availability can change.
+For Sepolia, the frontend retrieves contract logs through `/api/logs` and Etherscan V2. Results are filtered and decoded in the browser and cached in memory and `sessionStorage` for 60 seconds. Empty-hex zero indexes are normalized, and Etherscan timestamps are retained through event decoding so Audit Trail and Governance do not fetch each event's block timestamp. Rate limits receive bounded exponential-backoff retries. Other proxy/upstream failures are surfaced to the views; Sepolia does not fall back to a broad historical JSON-RPC scan. Local mode uses direct, chunked JSON-RPC history queries.
 
-The event-history cache is limited to 20 Etherscan pages of 1,000 logs each. The RPC fallback uses bounded block ranges and provider retries; neither is a guarantee of complete history beyond the configured limits and upstream availability.
+The event-history cache is limited to 20 Etherscan pages of 1,000 logs each. An empty successful response is represented as an empty history; request failures remain errors. Neither the page cap nor upstream availability guarantees complete history beyond the configured limits.
+
+## Expiry timestamps and display timezones
+
+The expiry form treats a selected date as a calendar date in the issuer's browser-local timezone and converts it using local calendar arithmetic to midnight at the start of the following date. If a timezone transition skips midnight, the boundary is the first representable local time on that date. This is DST-aware and avoids fixed UTC offsets. The contract stores only the resulting Unix timestamp and considers the asset expired when the chain timestamp is greater than or equal to that value.
+
+The UI shows the selected expiry calendar date and the exact stored timestamp. Both are formatted in the viewing browser's local timezone. The contract does not store the issuer's timezone or original date-only input, so users in different timezones can see different calendar dates for the same timestamp; the exact timestamp is authoritative. Existing on-chain values are not normalized or changed by display formatting.
 
 ## Deployment configuration
 
