@@ -1,10 +1,10 @@
-import { Contract, ZeroAddress, type EventFragment, type EventLog, type Result } from 'ethers'
+import { Contract, ZeroAddress, type EventFragment, type Result } from 'ethers'
 import { labelFor, roleName } from './contract'
-import { queryFilterInChunks } from './queryLogs'
+import { queryFilterInChunks, type TimestampedEventLog } from './queryLogs'
 
 export interface QueriedAuditEvent {
   name: string
-  log: EventLog
+  log: TimestampedEventLog
   args: Result
 }
 
@@ -167,7 +167,7 @@ export async function queryAuditEvents(contract: Contract): Promise<QueriedAudit
     logs.flatMap((log) => 'args' in log
       ? [{
           name,
-          log: log as EventLog,
+          log: log as TimestampedEventLog,
           args: log.args,
         }]
       : []),

@@ -1,10 +1,9 @@
-import { useMemo, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react'
-import { Contract, JsonRpcProvider, type EventLog } from 'ethers'
-import { adjustToLocalClock } from '../lib/chainTime'
+import { useMemo, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react'
+import { Contract, JsonRpcProvider } from 'ethers'
 import { contractAbi, contractAddress, labelFor } from '../lib/contract'
 import { cleanAssetDescription, hashFile, parseDocumentFingerprint } from '../lib/documentFingerprint'
-import { addressExplorerUrl, chainId, chainName, deployment, explorerUrl, isLocal, rpcUrl, tokenExplorerUrl, transactionExplorerUrl } from '../lib/network'
-import { queryFilterInChunks } from '../lib/queryLogs'
+import { addressExplorerUrl, chainId, chainName, deployment, explorerUrl, isLocal, rpcUrls, tokenExplorerUrl, transactionExplorerUrl } from '../lib/network'
+import { clearLogCache, queryAssetHistory } from '../lib/queryLogs'
 
 interface CustodyEvent {
   name: 'AssetMinted' | 'AssetTransferred'
@@ -21,10 +20,10 @@ interface VerificationRecord {
   name: string
   description: string
   tokenId: string
-  issuer: string
+  issuer: string | null
   issuedAt: number
   owner: string
-  ownerDid: string
+  ownerDid: string | null
   fingerprint: string | null
   lifecycleStatus: 'Valid' | 'Expiring soon' | 'Expired' | 'Revoked'
   expiresAt: number | null
@@ -39,6 +38,87 @@ interface VerifyPageProps {
 const NODE_ERROR = isLocal
   ? 'Cannot reach the local blockchain node. Run npm run node and npm run deploy:local.'
   : 'Cannot reach the Sepolia RPC. Check VITE_RPC_URL and your network connection.'
+
+interface ProviderErrorDetails {
+  info?: { error?: { message?: unknown } }
+  error?: { message?: unknown }
+  shortMessage?: unknown
+  message?: unknown
+  code?: unknown
+  data?: unknown
+}
+
+class ProviderCallError extends Error {
+  readonly method: string
+  readonly originalError: unknown
+
+  constructor(
+    method: string,
+    originalError: unknown,
+  ) {
+    super(providerErrorMessage(originalError))
+    this.method = method
+    this.originalError = originalError
+  }
+}
+
+function errorDetails(error: unknown): ProviderErrorDetails {
+  if (error instanceof ProviderCallError) {
+    return errorDetails(error.originalError)
+  }
+  return typeof error === 'object' && error !== null ? error as ProviderErrorDetails : {}
+}
+
+function diagnosticString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  return value.replace(/https?:\/\/[^\s"'<>]+/gi, '[redacted URL]')
+}
+
+function diagnosticValue(value: unknown): string | number | undefined {
+  if (typeof value === 'string') return diagnosticString(value)
+  return typeof value === 'number' ? value : undefined
+}
+
+function providerErrorMessage(error: unknown): string {
+  const details = errorDetails(error)
+  const infoMessage = diagnosticString(details.info?.error?.message)
+  const nestedMessage = diagnosticString(details.error?.message)
+  const shortMessage = diagnosticString(details.shortMessage)
+  const message = diagnosticString(details.message)
+  const code = diagnosticValue(details.code)
+  const data = diagnosticValue(details.data)
+  return (
+    infoMessage ??
+    nestedMessage ??
+    shortMessage ??
+    message ??
+    (code !== undefined
+      ? `RPC error ${code}${data === undefined ? '' : ` (${data})`}`
+      : 'The RPC request failed.')
+  )
+}
+
+function logProviderFailure(method: string, error: unknown): void {
+  const actualMethod = error instanceof ProviderCallError ? error.method : method
+  const details = errorDetails(error)
+  console.error('Verify page provider call failed', {
+    method: actualMethod,
+    infoMessage: diagnosticString(details.info?.error?.message),
+    errorMessage: diagnosticString(details.error?.message),
+    shortMessage: diagnosticString(details.shortMessage),
+    code: diagnosticValue(details.code),
+    data: diagnosticValue(details.data),
+  })
+}
+
+async function providerCall<T>(method: string, call: () => Promise<T>): Promise<T> {
+  try {
+    return await call()
+  } catch (error) {
+    if (error instanceof ProviderCallError) throw error
+    throw new ProviderCallError(method, error)
+  }
+}
 
 function shortAddress(address: string): string {
   return `${address.slice(0, 6)}...${address.slice(-4)}`
@@ -60,16 +140,96 @@ function isAddress(value: unknown): value is string {
 }
 
 export function VerifyPage({ initialTokenId }: VerifyPageProps) {
-  const provider = useMemo(() => new JsonRpcProvider(rpcUrl, chainId), [])
-  const contract = useMemo(() => new Contract(contractAddress, contractAbi, provider), [provider])
+  const providers = useMemo(
+    () => rpcUrls.map((url) => new JsonRpcProvider(
+      url,
+      chainId,
+      { staticNetwork: true, batchMaxCount: 1 },
+    )),
+    [],
+  )
   const [tokenId, setTokenId] = useState(initialTokenId)
   const [record, setRecord] = useState<VerificationRecord | null>(null)
   const [loading, setLoading] = useState(false)
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyError, setHistoryError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [fileHash, setFileHash] = useState<string | null>(null)
   const [fileName, setFileName] = useState<string | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
   const [hashingFile, setHashingFile] = useState(false)
+  const historyRequestId = useRef(0)
+
+  const loadHistory = async (verifiedRecord: VerificationRecord) => {
+    const requestId = ++historyRequestId.current
+    setHistoryLoading(true)
+    setHistoryError(null)
+    try {
+      const contract = new Contract(contractAddress, contractAbi, providers[0])
+      const logs = await queryAssetHistory(contract, verifiedRecord.tokenId)
+      const mintLog = logs.find((log) => log.fragment.name === 'AssetMinted')
+      const revokeLog = logs.find((log) => log.fragment.name === 'AssetRevoked')
+      const custodyLogs = logs.filter(
+        (log) => log.fragment.name === 'AssetMinted' || log.fragment.name === 'AssetTransferred',
+      )
+      const timeline = custodyLogs.map((log): CustodyEvent => {
+        const isMint = log.fragment.name === 'AssetMinted'
+        const actor = log.args.actor
+        const from = isMint ? null : log.args.from
+        const to = log.args.to
+        if (!isAddress(actor) || !isAddress(to) || (from !== null && !isAddress(from))) {
+          throw new Error(`Invalid custody event arguments for token ${verifiedRecord.tokenId}`)
+        }
+        return {
+          name: isMint ? 'AssetMinted' : 'AssetTransferred',
+          actor,
+          from,
+          to,
+          timestamp: log.timeStamp ?? Number(log.args.timestamp),
+          blockNumber: log.blockNumber,
+          logIndex: log.index,
+          transactionHash: log.transactionHash,
+        }
+      })
+      const issuer = mintLog && isAddress(mintLog.args.actor) ? mintLog.args.actor : null
+      if (requestId === historyRequestId.current) {
+        setRecord((current) => current?.tokenId === verifiedRecord.tokenId
+          ? {
+              ...current,
+              issuer,
+              revokeReason: revokeLog ? String(revokeLog.args.reason) : null,
+              timeline,
+            }
+          : current)
+      }
+    } catch (loadError) {
+      if (requestId === historyRequestId.current) {
+        setHistoryError(loadError instanceof Error ? loadError.message : 'Could not load asset history.')
+      }
+    } finally {
+      if (requestId === historyRequestId.current) setHistoryLoading(false)
+    }
+  }
+
+  const loadOwnerDid = async (verifiedRecord: VerificationRecord) => {
+    for (const provider of providers) {
+      try {
+        const contract = new Contract(contractAddress, contractAbi, provider)
+        const identity = await providerCall(
+          'getIdentity(owner)',
+          () => contract.getIdentity(verifiedRecord.owner),
+        )
+        setRecord((current) => current?.tokenId === verifiedRecord.tokenId
+          ? { ...current, ownerDid: identity.did }
+          : current)
+        return
+      } catch (identityError) {
+        if (identityError instanceof ProviderCallError) {
+          logProviderFailure('getIdentity(owner)', identityError)
+        }
+      }
+    }
+  }
 
   const loadRecord = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault()
@@ -82,119 +242,76 @@ export function VerifyPage({ initialTokenId }: VerifyPageProps) {
 
     setLoading(true)
     setError(null)
+    setHistoryError(null)
+    setHistoryLoading(false)
     setRecord(null)
-    try {
-      await provider.getBlockNumber()
-      const network = await provider.getNetwork()
-      if (network.chainId !== BigInt(chainId)) {
-        throw new Error(`The read-only RPC is connected to the wrong network. Select ${chainName}.`)
-      }
-    } catch (rpcError) {
-      const message = rpcError instanceof Error ? rpcError.message : ''
-      setError(/wrong network/i.test(message) ? message : NODE_ERROR)
-      setLoading(false)
-      return
-    }
+    historyRequestId.current += 1
 
-    let currentOwner: string
-    try {
-      currentOwner = await contract.ownerOf(BigInt(requestedTokenId))
-    } catch (ownerError) {
-      const details = typeof ownerError === 'object' && ownerError !== null
-        ? ownerError as { code?: string; shortMessage?: string }
-        : {}
-      if (details.code === 'CALL_EXCEPTION') {
-        setError('No such asset')
-      } else {
-        setError(NODE_ERROR)
-      }
-      setLoading(false)
-      return
-    }
-
-    try {
-      const [asset, mintLogs, transferLogs, lifecycleStatus, expiry, revokedLogs, latestBlock] = await Promise.all([
-        contract.getAsset(BigInt(requestedTokenId)),
-        queryFilterInChunks(contract, contract.filters.AssetMinted(BigInt(requestedTokenId))),
-        queryFilterInChunks(contract, contract.filters.AssetTransferred(BigInt(requestedTokenId))),
-        contract.assetStatus(BigInt(requestedTokenId)),
-        contract.expiryOf(BigInt(requestedTokenId)),
-        queryFilterInChunks(contract, contract.filters.AssetRevoked(BigInt(requestedTokenId))),
-        provider.getBlock('latest'),
-      ])
-      if (!latestBlock) throw new Error('Could not load the latest block timestamp')
-      const localNow = Date.now()
-      const mintLog = mintLogs.find((log): log is EventLog => 'args' in log)
-      if (!mintLog) {
-        setError('No issuance event found for this asset.')
+    let lastError: unknown
+    for (const provider of providers) {
+      const contract = new Contract(contractAddress, contractAbi, provider)
+      let readingOwner = true
+      try {
+        const currentOwner = await providerCall(
+          'ownerOf(tokenId)',
+          () => contract.ownerOf(BigInt(requestedTokenId)),
+        )
+        readingOwner = false
+        const [asset, lifecycleStatus, expiry] = await Promise.all([
+          providerCall('getAsset(tokenId)', () => contract.getAsset(BigInt(requestedTokenId))),
+          providerCall('assetStatus(tokenId)', () => contract.assetStatus(BigInt(requestedTokenId))),
+          providerCall('expiryOf(tokenId)', () => contract.expiryOf(BigInt(requestedTokenId))),
+        ])
+        const expiryTimestamp = Number(expiry)
+        const status = Number(lifecycleStatus)
+        const now = Math.floor(Date.now() / 1000)
+        const currentLifecycleStatus = status === 2
+          ? 'Revoked'
+          : status === 1 || (expiryTimestamp > 0 && expiryTimestamp <= now)
+            ? 'Expired'
+            : expiryTimestamp > 0 && expiryTimestamp - now < 30 * 24 * 60 * 60
+              ? 'Expiring soon'
+              : 'Valid'
+        const verifiedRecord: VerificationRecord = {
+          name: asset.name,
+          description: cleanAssetDescription(asset.description),
+          tokenId: requestedTokenId,
+          issuer: null,
+          issuedAt: Number(asset.createdAt),
+          owner: currentOwner,
+          ownerDid: null,
+          fingerprint: parseDocumentFingerprint(asset.description),
+          lifecycleStatus: currentLifecycleStatus,
+          expiresAt: expiryTimestamp > 0 ? expiryTimestamp : null,
+          revokeReason: null,
+          timeline: [],
+        }
+        setRecord(verifiedRecord)
+        setLoading(false)
+        void loadOwnerDid(verifiedRecord)
+        void loadHistory(verifiedRecord)
         return
+      } catch (loadError) {
+        lastError = loadError
+        if (readingOwner && errorDetails(loadError).code === 'CALL_EXCEPTION') {
+          logProviderFailure('state reads', loadError)
+          setError('No such asset')
+          setLoading(false)
+          return
+        }
+        if (loadError instanceof ProviderCallError) {
+          logProviderFailure('state reads', loadError)
+        }
       }
-
-      const custodyLogs = [...mintLogs, ...transferLogs]
-        .filter((log): log is EventLog => 'args' in log)
-        .sort((left, right) => left.blockNumber - right.blockNumber || left.index - right.index)
-      const timeline = await Promise.all(custodyLogs.map(async (log): Promise<CustodyEvent> => {
-        const block = await provider.getBlock(log.blockNumber)
-        if (!block) throw new Error(`Could not load block ${log.blockNumber}`)
-        const isMint = log.fragment.name === 'AssetMinted'
-        const actor = log.args.actor
-        const from = isMint ? null : log.args.from
-        const to = log.args.to
-        if (!isAddress(actor) || !isAddress(to) || (from !== null && !isAddress(from))) {
-          throw new Error(`Invalid custody event arguments for token ${requestedTokenId}`)
-        }
-        return {
-          name: isMint ? 'AssetMinted' : 'AssetTransferred',
-          actor,
-          from,
-          to,
-          timestamp: adjustToLocalClock(block.timestamp, latestBlock.timestamp, localNow),
-          blockNumber: log.blockNumber,
-          logIndex: log.index,
-          transactionHash: log.transactionHash,
-        }
-      }))
-
-      const issuer = mintLog.args.actor
-      if (!isAddress(issuer)) throw new Error('The issuance event does not contain a valid issuer address')
-      const mintBlock = await provider.getBlock(mintLog.blockNumber)
-      if (!mintBlock) throw new Error(`Could not load block ${mintLog.blockNumber}`)
-      const ownerIdentity = await contract.getIdentity(currentOwner)
-      const expiryTimestamp = Number(expiry)
-      const status = Number(lifecycleStatus)
-      const currentLifecycleStatus = status === 2
-        ? 'Revoked'
-        : status === 1
-          ? 'Expired'
-          : expiryTimestamp > 0 && expiryTimestamp - latestBlock.timestamp < 30 * 24 * 60 * 60
-            ? 'Expiring soon'
-            : 'Valid'
-      const revokeLog = revokedLogs.find((log): log is EventLog => 'args' in log)
-
-      setRecord({
-        name: asset.name,
-        description: cleanAssetDescription(asset.description),
-        tokenId: requestedTokenId,
-        issuer,
-        issuedAt: adjustToLocalClock(mintBlock.timestamp, latestBlock.timestamp, localNow),
-        owner: currentOwner,
-        ownerDid: ownerIdentity.did,
-        fingerprint: parseDocumentFingerprint(asset.description),
-        lifecycleStatus: currentLifecycleStatus,
-        expiresAt: expiryTimestamp > 0
-          ? adjustToLocalClock(expiryTimestamp, latestBlock.timestamp, localNow)
-          : null,
-        revokeReason: revokeLog ? String(revokeLog.args.reason) : null,
-        timeline,
-      })
-    } catch (loadError) {
-      const details = typeof loadError === 'object' && loadError !== null
-        ? loadError as { shortMessage?: string; message?: string }
-        : {}
-      setError(details.shortMessage ?? details.message ?? 'Could not load the verification record.')
-    } finally {
-      setLoading(false)
     }
+
+    if (lastError instanceof ProviderCallError) {
+      setError(`Could not load verification data (${lastError.method}): ${lastError.message}`)
+    } else {
+      const message = lastError instanceof Error ? lastError.message : NODE_ERROR
+      setError(message || NODE_ERROR)
+    }
+    setLoading(false)
   }
 
   const handleFile = async (file: File | undefined) => {
@@ -292,11 +409,27 @@ export function VerifyPage({ initialTokenId }: VerifyPageProps) {
       {error && <div className="notice notice-error verify-error" role="alert">{error}</div>}
       {record && (
         <>
+          {historyError && (
+            <div className="notice notice-warning" role="status">
+              <span>History is temporarily unavailable from public RPCs</span>
+              <button
+                className="button button-small button-quiet"
+                disabled={historyLoading}
+                onClick={() => {
+                  clearLogCache()
+                  void loadHistory(record)
+                }}
+                type="button"
+              >
+                {historyLoading ? 'Retrying…' : 'Retry'}
+              </button>
+            </div>
+          )}
           <section className={`lifecycle-banner lifecycle-${record.lifecycleStatus.toLowerCase().replaceAll(' ', '-')}`} aria-live="polite">
             <strong>Certificate status: {record.lifecycleStatus}</strong>
             <span>{record.expiresAt ? `Expires ${formatTime(record.expiresAt)}` : 'No expiry set'}</span>
-            {record.lifecycleStatus === 'Revoked' && (
-              <span>Revocation reason: {record.revokeReason || 'No reason recorded'}</span>
+            {record.lifecycleStatus === 'Revoked' && record.revokeReason && (
+              <span>Revocation reason: {record.revokeReason}</span>
             )}
           </section>
           {record.fingerprint ? (
@@ -344,20 +477,25 @@ export function VerifyPage({ initialTokenId }: VerifyPageProps) {
                   ? <a href={tokenExplorerUrl(record.tokenId) ?? undefined} target="_blank" rel="noreferrer">#{record.tokenId}</a>
                   : `#${record.tokenId}`}
               </dd></div>
-              <div><dt>Issued by</dt><dd>{displayAddress(record.issuer)}</dd></div>
+              <div><dt>Issued by</dt><dd>{record.issuer ? displayAddress(record.issuer) : 'Issuer details unavailable'}</dd></div>
               <div><dt>Issued at (local time)</dt><dd>{formatTime(record.issuedAt)}</dd></div>
               <div><dt>Current owner</dt><dd>{displayAddress(record.owner)}</dd></div>
-              <div className="record-owner-did"><dt>Owner DID</dt><dd>{record.ownerDid || 'No DID registered'}</dd></div>
+              <div className="record-owner-did"><dt>Owner DID</dt><dd>{record.ownerDid === null ? 'Owner DID unavailable' : record.ownerDid || 'No DID registered'}</dd></div>
               {record.fingerprint && (
                 <div className="record-fingerprint"><dt>Document fingerprint</dt><dd><code>{record.fingerprint}</code></dd></div>
               )}
             </dl>
+            <a className="button button-small button-quiet" href={`#/asset/${record.tokenId}`}>
+              Open asset details
+            </a>
             <section className="verification-timeline">
               <div className="audit-subheading">
                 <div><p className="eyebrow">CUSTODY HISTORY</p><h3>Asset timeline</h3></div>
                 <span className="count-label">{record.timeline.length} events</span>
               </div>
-              {record.timeline.length ? (
+              {historyLoading ? (
+                <div className="audit-empty">Loading custody history…</div>
+              ) : record.timeline.length ? (
                 <ol className="asset-timeline">
                   {record.timeline.map((entry) => (
                     <li className="timeline-item" key={`${entry.transactionHash}-${entry.logIndex}`}>
@@ -382,6 +520,8 @@ export function VerifyPage({ initialTokenId }: VerifyPageProps) {
                     </li>
                   ))}
                 </ol>
+              ) : historyError ? (
+                <div className="audit-empty">Custody history is unavailable.</div>
               ) : <div className="audit-empty">No custody events found.</div>}
             </section>
             <p className="verification-admin-note">Only an Admin can issue assets, enforced by the contract.</p>

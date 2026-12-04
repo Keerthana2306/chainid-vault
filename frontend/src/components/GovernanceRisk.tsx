@@ -126,7 +126,9 @@ export function GovernanceRisk({ provider, refreshSignal }: GovernanceRiskProps)
       const queriedEvents = await queryAuditEvents(contract)
       const latestBlock = await provider.getBlock('latest')
       if (!latestBlock) throw new Error('Could not load the latest block timestamp')
-      const blockNumbers = [...new Set(queriedEvents.map(({ log }) => log.blockNumber))]
+      const blockNumbers = [...new Set(queriedEvents
+        .filter(({ log }) => log.timeStamp === undefined)
+        .map(({ log }) => log.blockNumber))]
       const blockTimestamps = new Map<number, number>()
       await Promise.all(blockNumbers.map(async (blockNumber) => {
         const block = await provider.getBlock(blockNumber)
@@ -141,7 +143,7 @@ export function GovernanceRisk({ provider, refreshSignal }: GovernanceRiskProps)
           subject: details.subjectAddress,
           details: details.details,
           tokenId: details.tokenId,
-          timestamp: blockTimestamps.get(log.blockNumber) ?? 0,
+          timestamp: log.timeStamp ?? blockTimestamps.get(log.blockNumber) ?? 0,
           blockNumber: log.blockNumber,
           logIndex: log.index,
           transactionHash: log.transactionHash,

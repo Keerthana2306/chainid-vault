@@ -25,9 +25,20 @@ if (deploymentData.chainId !== chainId) {
     `The selected ${chainName} network does not match the deployment JSON chain ID ${deploymentData.chainId}. Run npm run sync-deployment.`,
   )
 }
-export const rpcUrl =
-  import.meta.env.VITE_RPC_URL ||
-  (isLocal ? 'http://127.0.0.1:8545' : 'https://ethereum-sepolia-rpc.publicnode.com')
+const defaultRpcUrls = isLocal
+  ? ['http://127.0.0.1:8545']
+  : ['https://ethereum-sepolia-rpc.publicnode.com', 'https://1rpc.io/sepolia']
+const configuredRpcUrls: string[] | undefined = import.meta.env.VITE_RPC_URLS
+  ?.split(',')
+  .map((url: string) => url.trim())
+  .filter(Boolean)
+
+export const rpcUrls = configuredRpcUrls?.length
+  ? configuredRpcUrls
+  : import.meta.env.VITE_RPC_URL
+    ? [import.meta.env.VITE_RPC_URL]
+    : defaultRpcUrls
+export const rpcUrl = rpcUrls[0]
 export const explorerUrl = isLocal ? null : 'https://sepolia.etherscan.io'
 export const deployment = {
   address: deploymentData.address,

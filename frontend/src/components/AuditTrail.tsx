@@ -70,7 +70,9 @@ export function AuditTrail({ provider, refreshSignal }: AuditTrailProps) {
     try {
       const contract = getContract(provider)
       const allLogs = await queryAuditEvents(contract)
-      const blockNumbers = [...new Set(allLogs.map(({ log }) => log.blockNumber))]
+      const blockNumbers = [...new Set(allLogs
+        .filter(({ log }) => log.timeStamp === undefined)
+        .map(({ log }) => log.blockNumber))]
       const blockTimestamps = new Map<number, number>()
       await Promise.all(blockNumbers.map(async (blockNumber) => {
         const block = await provider.getBlock(blockNumber)
@@ -85,7 +87,7 @@ export function AuditTrail({ provider, refreshSignal }: AuditTrailProps) {
         transactionHash: log.transactionHash,
         args,
         ...eventDetails(name, args),
-        timestamp: blockTimestamps.get(log.blockNumber) ?? 0,
+        timestamp: log.timeStamp ?? blockTimestamps.get(log.blockNumber) ?? 0,
       })).sort((left, right) =>
         left.blockNumber - right.blockNumber || left.logIndex - right.logIndex,
       )
